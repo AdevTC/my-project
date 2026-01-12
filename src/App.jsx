@@ -1,0 +1,477 @@
+// src/App.jsx
+
+import React, { useState, useEffect } from 'react';
+import { User, Play, Shuffle, CalendarCheck, Save } from 'lucide-react';
+import confetti from 'canvas-confetti';
+import { TROPHY_URL, TRANSLATIONS } from './data/constants';
+import { generateStructure, generateRealStructure, generateMatches, generateKnockoutBracket, getBestThirdsList, simulateMatchResult } from './utils/logic';
+import { Header } from './components/Header';
+import { PlayoffSelector } from './components/PlayoffSelector';
+import { GroupStage } from './components/GroupStage';
+import { KnockoutStage } from './components/KnockoutStage';
+import { PrintView } from './components/PrintView';
+import { TutorialModal } from './components/TutorialModal';
+import { StatsView } from './components/StatsView';
+import { ConfirmModal } from './components/ui/ConfirmModal';
+
+const TUTORIAL_STEPS = {
+  landing: { title: "¡Bienvenido / Welcome!", emoji: "🌍", text: "Estás a punto de simular el Mundial 2026.\n\nSimplemente ingresa tu nombre / Enter your name." },
+  mode_select: { title: "Modo / Mode", emoji: "🛣️", text: "• Random Draw: Genera grupos nuevos.\n• Official Draw: Grupos reales (5 Dic)." },
+  config: { title: "Repechajes / Playoffs", emoji: "🎟️", text: "Predice quién ganará los últimos playoffs." },
+  groups: { title: "Fase de Grupos", emoji: "📊", text: "Gestiona los resultados. Clasifican los 2 primeros y los 8 mejores terceros." },
+  knockout: { title: "Fase Final", emoji: "🏆", text: "Simula hasta la Final. ¡Usa 'Simular' para ver la animación!" },
+  print: { title: "Reporte / Report", emoji: "📄", text: "Tu resumen completo para guardar o imprimir." },
+  stats: { title: "Data Center", emoji: "📈", text: "Consulta tus estadísticas." }
+};
+
+export default function App() {
+  const [darkMode, setDarkMode] = useState(true);
+  
+  const [language, setLanguage] = useState(() => localStorage.getItem('wc26_language') || 'es');
+  
+  const [currentSlot, setCurrentSlot] = useState(() => parseInt(localStorage.getItem('wc26_active_slot')) || 1);
+
+  const getStorageKey = (key) => `wc26_slot_${currentSlot}_${key}`;
+
+  const t = (key) => TRANSLATIONS[language]?.[key] || TRANSLATIONS['es'][key] || key;
+  const dir = language === 'ar' ? 'rtl' : 'ltr';
+
+  const [userName, setUserName] = useState('');
+  const [view, setView] = useState('landing');
+  const [simulationMode, setSimulationMode] = useState('random');
+  const [groups, setGroups] = useState(null);
+  const [matches, setMatches] = useState(null);
+  const [qualified, setQualified] = useState(null);
+  const [bracket, setBracket] = useState(null);
+  const [thirdPlace, setThirdPlace] = useState(null);
+  const [winner, setWinner] = useState(null);
+  const [awards, setAwards] = useState({ bestPlayer: { name: '', team: '' }, bestKeeper: { name: '', team: '' }, bestYoung: { name: '', team: '' }, bestGoal: { name: '', team: '' }, fairPlay: '', topScorer: { name: '', team: '', count: '' }, topAssister: { name: '', team: '', count: '' }, topGA: { name: '', team: '', count: '' } });
+
+  const [stats, setStats] = useState(() => JSON.parse(localStorage.getItem('wc26_global_stats')) || { visits: 0, downloads: 0 });
+  
+  const [showTutorial, setShowTutorial] = useState(false);
+  const [seenTutorials, setSeenTutorials] = useState(() => JSON.parse(localStorage.getItem('wc26_seen_tutorials')) || []);
+  const [previousView, setPreviousView] = useState(null);
+
+  const [confirmModal, setConfirmModal] = useState({ isOpen: false, title: '', message: '', onConfirm: () => {}, isDestructive: false });
+
+  // ¡DESBLOQUEADO! Ahora el sorteo oficial está siempre disponible.
+  const isRealDrawEnabled = true;
+
+  useEffect(() => {
+      setUserName(localStorage.getItem(getStorageKey('userName')) || '');
+      setView(localStorage.getItem(getStorageKey('view')) || 'landing');
+      setSimulationMode(localStorage.getItem(getStorageKey('simulationMode')) || 'random');
+      setGroups(JSON.parse(localStorage.getItem(getStorageKey('groups'))) || null);
+      setMatches(JSON.parse(localStorage.getItem(getStorageKey('matches'))) || null);
+      setQualified(JSON.parse(localStorage.getItem(getStorageKey('qualified'))) || null);
+      setBracket(JSON.parse(localStorage.getItem(getStorageKey('bracket'))) || null);
+      setThirdPlace(JSON.parse(localStorage.getItem(getStorageKey('thirdPlace'))) || null);
+      setWinner(JSON.parse(localStorage.getItem(getStorageKey('winner'))) || null);
+      const savedAwards = JSON.parse(localStorage.getItem(getStorageKey('awards')));
+      if (savedAwards) setAwards(savedAwards);
+      else setAwards({ bestPlayer: { name: '', team: '' }, bestKeeper: { name: '', team: '' }, bestYoung: { name: '', team: '' }, bestGoal: { name: '', team: '' }, fairPlay: '', topScorer: { name: '', team: '', count: '' }, topAssister: { name: '', team: '', count: '' }, topGA: { name: '', team: '', count: '' } });
+  }, [currentSlot]);
+
+  useEffect(() => { localStorage.setItem('wc26_language', language); }, [language]);
+  useEffect(() => { localStorage.setItem('wc26_active_slot', currentSlot); }, [currentSlot]);
+  
+  useEffect(() => { localStorage.setItem(getStorageKey('userName'), userName); }, [userName, currentSlot]);
+  useEffect(() => { localStorage.setItem(getStorageKey('view'), view); }, [view, currentSlot]);
+  useEffect(() => { localStorage.setItem(getStorageKey('simulationMode'), simulationMode); }, [simulationMode, currentSlot]);
+  useEffect(() => { if(groups) localStorage.setItem(getStorageKey('groups'), JSON.stringify(groups)); }, [groups, currentSlot]);
+  useEffect(() => { if(matches) localStorage.setItem(getStorageKey('matches'), JSON.stringify(matches)); }, [matches, currentSlot]);
+  useEffect(() => { if(qualified) localStorage.setItem(getStorageKey('qualified'), JSON.stringify(qualified)); }, [qualified, currentSlot]);
+  useEffect(() => { if(bracket) localStorage.setItem(getStorageKey('bracket'), JSON.stringify(bracket)); }, [bracket, currentSlot]);
+  useEffect(() => { if(thirdPlace) localStorage.setItem(getStorageKey('thirdPlace'), JSON.stringify(thirdPlace)); }, [thirdPlace, currentSlot]);
+  useEffect(() => { if(winner) localStorage.setItem(getStorageKey('winner'), JSON.stringify(winner)); }, [winner, currentSlot]);
+  useEffect(() => { localStorage.setItem(getStorageKey('awards'), JSON.stringify(awards)); }, [awards, currentSlot]);
+  
+  useEffect(() => { localStorage.setItem('wc26_global_stats', JSON.stringify(stats)); }, [stats]);
+
+  useEffect(() => {
+    const sessionVisit = sessionStorage.getItem('wc26_session_visit');
+    if (!sessionVisit) {
+        setStats(prev => ({ ...prev, visits: prev.visits + 1 }));
+        sessionStorage.setItem('wc26_session_visit', 'true');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (TUTORIAL_STEPS[view] && !seenTutorials.includes(view)) {
+      setShowTutorial(true);
+    }
+  }, [view, seenTutorials]);
+
+  const handleCloseTutorial = () => {
+    setShowTutorial(false);
+    if (!seenTutorials.includes(view)) {
+      const newSeenList = [...seenTutorials, view];
+      setSeenTutorials(newSeenList);
+      localStorage.setItem('wc26_seen_tutorials', JSON.stringify(newSeenList));
+    }
+  };
+
+  const openConfirm = (title, message, onConfirm, isDestructive = false) => {
+      setConfirmModal({ isOpen: true, title, message, onConfirm, isDestructive });
+  };
+
+  const handleFullReset = () => {
+      openConfirm(
+          t('reset') + "?",
+          `Slot ${currentSlot}: ` + t('reset') + "...",
+          () => {
+              const keysToRemove = [];
+              for(let i=0; i<localStorage.length; i++) {
+                  const key = localStorage.key(i);
+                  if(key && key.startsWith(`wc26_slot_${currentSlot}_`)) {
+                      keysToRemove.push(key);
+                  }
+              }
+              keysToRemove.forEach(k => localStorage.removeItem(k));
+              window.location.reload();
+          },
+          true
+      );
+  };
+
+  const handleClearGroups = () => {
+      openConfirm(
+          "¿Borrar resultados?",
+          "Se eliminarán todos los marcadores.",
+          () => {
+              if (matches) {
+                const resetMatches = { ...matches };
+                Object.keys(resetMatches).forEach(g => {
+                    resetMatches[g] = resetMatches[g].map(m => ({ ...m, scoreA: '', scoreB: '' }));
+                });
+                setMatches(resetMatches);
+              }
+          },
+          true
+      );
+  };
+
+  const handleClearKnockout = () => {
+      openConfirm(
+          "¿Reiniciar Fase Final?",
+          "Se borrará todo el cuadro.",
+          () => {
+              if (qualified && groups) {
+                 const initialBracket = generateKnockoutBracket(groups, qualified.bestThirds);
+                 setBracket(initialBracket);
+              }
+              setWinner(null);
+              setThirdPlace({ teamA: null, teamB: null, scoreA: '', scoreB: '', penA: '', penB: '', isExtraTime: false, winner: null });
+          },
+          true
+      );
+  };
+
+  const handleBack = () => {
+    if (view === 'mode_select') setView('landing');
+    else if (view === 'config') setView('mode_select');
+    else if (view === 'groups') {
+        openConfirm(
+            "¿Volver?",
+            "Si vuelves atrás, se perderá el sorteo actual.",
+            () => setView('config'),
+            true
+        );
+    }
+    else if (view === 'knockout') setView('groups');
+    else if (view === 'print') setView('knockout');
+  };
+
+  const handleStart = () => { if(userName.trim().length > 0) setView('mode_select'); };
+  const selectMode = (mode) => { setSimulationMode(mode); setView('config'); };
+  
+  const runDraw = (playoffSelections) => {
+    let rawGroups = simulationMode === 'real' ? generateRealStructure(playoffSelections) : generateStructure(Object.values(playoffSelections));
+    setGroups(rawGroups);
+    setMatches(generateMatches(rawGroups));
+    setView('groups');
+  };
+
+  useEffect(() => {
+    if (view !== 'groups' || !groups || !matches) return;
+    const newG = { ...groups };
+    Object.keys(newG).forEach(k => {
+      const currentOrder = newG[k].map(t => t.name);
+      newG[k] = newG[k].map(t => ({ ...t, played: 0, w:0, d:0, l:0, gf:0, ga:0, gd:0, pts:0 }));
+      matches[k].forEach(m => {
+        if(m.scoreA !== '' && m.scoreB !== '') {
+          const sA = parseInt(m.scoreA);
+          const sB = parseInt(m.scoreB);
+          const tA = newG[k].find(t => t.name === m.teamA);
+          const tB = newG[k].find(t => t.name === m.teamB);
+          if(tA && tB) {
+             tA.played++; tB.played++;
+             tA.gf+=sA; tA.ga+=sB; tA.gd=tA.gf-tA.ga;
+             tB.gf+=sB; tB.ga+=sA; tB.gd=tB.gf-tB.ga;
+             if(sA>sB) { tA.w++; tA.pts+=3; tB.l++; }
+             else if(sB>sA) { tB.w++; tB.pts+=3; tA.l++; }
+             else { tA.d++; tA.pts+=1; tB.d++; tB.pts+=1; }
+          }
+        }
+      });
+      newG[k].sort((a,b) => {
+         if (b.pts !== a.pts) return b.pts - a.pts;
+         if (b.gd !== a.gd) return b.gd - a.gd;
+         if (b.gf !== a.gf) return b.gf - a.gf;
+         return currentOrder.indexOf(a.name) - currentOrder.indexOf(b.name);
+      });
+    });
+    setGroups(newG);
+  }, [matches]);
+
+  const goToKnockout = () => {
+    const bestThirds = getBestThirdsList(groups);
+    const newBracket = generateKnockoutBracket(groups, bestThirds);
+    setBracket(newBracket);
+    setThirdPlace({ teamA: null, teamB: null, scoreA: '', scoreB: '', penA: '', penB: '', isExtraTime: false, winner: null });
+    setWinner(null);
+    setQualified({ bestThirds });
+    setView('knockout');
+  };
+
+  const updateBracketMatch = (round, index, field, value) => {
+    const newB = { ...bracket };
+    const m = newB[round][index];
+    m[field] = value;
+    if (m.scoreA !== '' && m.scoreB !== '') {
+      const sA = parseInt(m.scoreA);
+      const sB = parseInt(m.scoreB);
+      if (sA > sB) m.winner = m.teamA;
+      else if (sB > sA) m.winner = m.teamB;
+      else {
+        if (m.penA !== '' && m.penB !== '') {
+           if (parseInt(m.penA) > parseInt(m.penB)) m.winner = m.teamA;
+           else if (parseInt(m.penB) > parseInt(m.penA)) m.winner = m.teamB;
+        } else m.winner = null;
+      }
+    }
+    let nextRound = '', nextIdx = Math.floor(index / 2), pos = index % 2 === 0 ? 'teamA' : 'teamB';
+    if (round === 'r32') nextRound = 'r16';
+    if (round === 'r16') nextRound = 'qf';
+    if (round === 'qf') nextRound = 'sf';
+    if (round === 'sf') nextRound = 'final';
+
+    if (nextRound && m.winner) newB[nextRound][nextIdx][pos] = m.winner;
+    
+    if (round === 'sf' && newB.sf[0].winner && newB.sf[1].winner) {
+       const loser1 = newB.sf[0].winner === newB.sf[0].teamA ? newB.sf[0].teamB : newB.sf[0].teamA;
+       const loser2 = newB.sf[1].winner === newB.sf[1].teamA ? newB.sf[1].teamB : newB.sf[1].teamA;
+       setThirdPlace(prev => ({ ...prev, teamA: loser1, teamB: loser2 }));
+    }
+    if (round === 'final' && m.winner) {
+        setWinner(m.winner);
+        confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 }, colors: ['#FFD700', '#FFA500', '#ffffff'] });
+    }
+    setBracket(newB);
+  };
+
+  const updateThirdPlaceMatch = (round, index, field, value) => {
+     setThirdPlace(prev => {
+       const m = { ...prev, [field]: value };
+       if (m.scoreA !== '' && m.scoreB !== '') {
+           const sA = parseInt(m.scoreA);
+           const sB = parseInt(m.scoreB);
+           if(sA > sB) m.winner = m.teamA;
+           else if(sB > sA) m.winner = m.teamB;
+           else if (m.penA !== '' && m.penB !== '') m.winner = parseInt(m.penA) > parseInt(m.penB) ? m.teamA : m.teamB;
+       }
+       return m;
+     });
+  };
+
+  const handlePrintView = () => {
+      setStats(prev => ({ ...prev, downloads: prev.downloads + 1 }));
+      setView('print');
+  };
+
+  const handleSimulateKnockout = async () => {
+    if (!bracket) return;
+    let currentBracket = JSON.parse(JSON.stringify(bracket));
+    let currentThird = { ...thirdPlace };
+    
+    const simulateRound = async (roundName, nextRoundName) => {
+        const matchesToSim = currentBracket[roundName].map((m, idx) => ({ ...m, originalIdx: idx })).filter(m => m.teamA && m.teamB && !m.winner);
+        for (const m of matchesToSim) {
+            const res = simulateMatchResult(m.teamA.name, m.teamB.name);
+            const matchRef = currentBracket[roundName][m.originalIdx];
+            Object.assign(matchRef, res);
+            
+            if (matchRef.scoreA > matchRef.scoreB) matchRef.winner = matchRef.teamA;
+            else if (matchRef.scoreB > matchRef.scoreA) matchRef.winner = matchRef.teamB;
+            else if (matchRef.penA > matchRef.penB) matchRef.winner = matchRef.teamA;
+            else matchRef.winner = matchRef.teamB;
+
+            if (nextRoundName) {
+                const nextIdx = Math.floor(m.originalIdx / 2);
+                const pos = m.originalIdx % 2 === 0 ? 'teamA' : 'teamB';
+                currentBracket[nextRoundName][nextIdx][pos] = matchRef.winner;
+            }
+            setBracket({ ...currentBracket });
+            await new Promise(r => setTimeout(r, 200));
+        }
+    };
+
+    await simulateRound('r32', 'r16');
+    await simulateRound('r16', 'qf');
+    await simulateRound('qf', 'sf');
+    await simulateRound('sf', 'final');
+
+    if (currentBracket.sf[0].winner && currentBracket.sf[1].winner) {
+        const loser1 = currentBracket.sf[0].winner === currentBracket.sf[0].teamA ? currentBracket.sf[0].teamB : currentBracket.sf[0].teamA;
+        const loser2 = currentBracket.sf[1].winner === currentBracket.sf[1].teamA ? currentBracket.sf[1].teamB : currentBracket.sf[1].teamA;
+        currentThird.teamA = loser1;
+        currentThird.teamB = loser2;
+        
+        if (!currentThird.winner) {
+             const res = simulateMatchResult(loser1.name, loser2.name);
+             currentThird = { ...currentThird, ...res };
+             if (currentThird.scoreA > currentThird.scoreB) currentThird.winner = currentThird.teamA;
+             else if (currentThird.scoreB > currentThird.scoreA) currentThird.winner = currentThird.teamB;
+             else if (currentThird.penA > currentThird.penB) currentThird.winner = currentThird.teamA;
+             else currentThird.winner = currentThird.teamB;
+             setThirdPlace(currentThird);
+             await new Promise(r => setTimeout(r, 400));
+        }
+    }
+
+    const finalMatch = currentBracket.final[0];
+    if (finalMatch.teamA && finalMatch.teamB && !finalMatch.winner) {
+        const res = simulateMatchResult(finalMatch.teamA.name, finalMatch.teamB.name);
+        Object.assign(finalMatch, res);
+        if (finalMatch.scoreA > finalMatch.scoreB) finalMatch.winner = finalMatch.teamA;
+        else if (finalMatch.scoreB > finalMatch.scoreA) finalMatch.winner = finalMatch.teamB;
+        else if (finalMatch.penA > finalMatch.penB) finalMatch.winner = finalMatch.teamA;
+        else finalMatch.winner = finalMatch.teamB;
+        setBracket({ ...currentBracket });
+        setWinner(finalMatch.winner);
+        confetti({ particleCount: 300, spread: 120, origin: { y: 0.6 }, colors: ['#FFD700', '#FFA500', '#ffffff'] });
+    }
+  };
+
+  return (
+    <div className={`min-h-screen font-sans ${darkMode ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} transition-colors`} dir={dir}>
+      <style>{`
+        .champion-text { background: linear-gradient(to bottom, #FFD700, #FDB931, #FFD700); background-clip: text; -webkit-text-fill-color: transparent; text-shadow: 0px 1px 2px rgba(0,0,0,0.2); }
+        .animate-fade-in { animation: fadeIn 0.5s ease-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+      `}</style>
+
+      <TutorialModal isOpen={showTutorial} onClose={handleCloseTutorial} content={TUTORIAL_STEPS[view]} />
+      
+      <ConfirmModal 
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        onConfirm={confirmModal.onConfirm}
+        isDestructive={confirmModal.isDestructive}
+        onClose={() => setConfirmModal({ ...confirmModal, isOpen: false })}
+        darkMode={darkMode}
+      />
+
+      {view !== 'print' && (
+        <Header 
+            darkMode={darkMode} 
+            setDarkMode={setDarkMode} 
+            reset={handleFullReset} 
+            view={view} 
+            onClearData={() => {}} 
+            onViewStats={() => { setPreviousView(view); setView('stats'); }}
+            onBack={handleBack}
+            language={language}
+            setLanguage={setLanguage}
+            t={t}
+        />
+      )}
+      
+      {view === 'landing' && (
+         <div className="flex flex-col items-center justify-center min-h-[80vh] gap-8 p-6 text-center animate-fade-in">
+            <img src={TROPHY_URL} className="h-48 drop-shadow-2xl animate-pulse" alt="World Cup"/>
+            <h1 className="text-6xl font-black italic bg-gradient-to-br from-indigo-500 to-fuchsia-500 bg-clip-text text-transparent">{t('landingTitle')}</h1>
+            <p className="text-xl max-w-2xl opacity-75">{t('landingSubtitle')}</p>
+            
+            <div className="flex gap-4 p-2 rounded-xl bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700">
+                {[1, 2, 3].map(s => (
+                    <button 
+                        key={s} 
+                        onClick={() => setCurrentSlot(s)} 
+                        className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all ${currentSlot === s ? 'bg-white dark:bg-slate-600 shadow-md text-blue-600 dark:text-blue-400 transform scale-105' : 'opacity-50 hover:opacity-100'}`}
+                    >
+                        <Save size={16} /> {t('slot')} {s}
+                    </button>
+                ))}
+            </div>
+
+            <div className="flex flex-col gap-2 w-full max-w-md">
+                <label className="text-sm font-bold opacity-70 flex items-center gap-2 justify-center"><User size={16}/> {t('enterName')}</label>
+                <input type="text" value={userName} onChange={(e) => setUserName(e.target.value)} placeholder="Ej: StreamerPro" className={`p-4 rounded-xl font-bold text-center text-xl shadow-inner focus:ring-4 ring-blue-500 outline-none ${darkMode ? 'text-black bg-white' : 'text-black bg-white border'}`} />
+            </div>
+            <button onClick={handleStart} disabled={userName.trim().length === 0} className={`group relative px-8 py-4 rounded-full font-bold text-xl shadow-xl transition-all ${userName.trim().length > 0 ? 'bg-blue-600 hover:bg-blue-500 hover:scale-105 text-white' : 'bg-gray-500 opacity-50 cursor-not-allowed text-gray-300'}`}>
+               <div className="flex items-center gap-3"><Play size={24} fill="currentColor" /> {t('start')}</div>
+            </button>
+         </div>
+      )}
+
+      {view === 'mode_select' && (
+          <div className="flex flex-col items-center justify-center min-h-[70vh] gap-8 p-4 animate-fade-in">
+              <h2 className="text-4xl font-black mb-4">{t('modeTitle')}</h2>
+              <div className="grid md:grid-cols-2 gap-8 max-w-4xl w-full">
+                  <button onClick={() => selectMode('random')} className={`p-8 rounded-2xl border-2 flex flex-col items-center gap-4 transition-all hover:scale-105 ${darkMode ? 'bg-slate-900 border-blue-500 hover:bg-slate-800' : 'bg-white border-blue-500 hover:bg-blue-50 shadow-lg'}`}><div className="bg-blue-100 p-4 rounded-full text-blue-600"><Shuffle size={48} /></div><h3 className="text-2xl font-bold">{t('modeRandom')}</h3><p className="opacity-70 text-center">{t('modeRandomDesc')}</p></button>
+                  <button onClick={() => isRealDrawEnabled && selectMode('real')} disabled={!isRealDrawEnabled} className={`relative p-8 rounded-2xl border-2 flex flex-col items-center gap-4 transition-all ${isRealDrawEnabled ? 'hover:scale-105 cursor-pointer' : 'opacity-50 cursor-not-allowed grayscale'} ${darkMode ? 'bg-slate-900 border-green-500' : 'bg-white border-green-500 shadow-lg'}`}>{!isRealDrawEnabled && (<div className="absolute top-4 right-4 bg-red-500 text-white text-xs font-bold px-2 py-1 rounded">5 Dic</div>)}<div className="bg-green-100 p-4 rounded-full text-green-600"><CalendarCheck size={48} /></div><h3 className="text-2xl font-bold">{t('modeReal')}</h3><p className="opacity-70 text-center">{t('modeRealDesc')}</p></button>
+              </div>
+          </div>
+      )}
+
+      {view === 'config' && <PlayoffSelector onComplete={runDraw} darkMode={darkMode} />}
+
+      {view === 'groups' && groups && (
+        <GroupStage 
+          groups={groups} 
+          matches={matches} 
+          setMatches={setMatches} 
+          setGroups={setGroups}
+          onNext={goToKnockout} 
+          onClear={handleClearGroups} 
+          darkMode={darkMode}
+        />
+      )}
+
+      {view === 'knockout' && bracket && (
+        <KnockoutStage 
+           bracket={bracket} 
+           groups={groups}
+           updateMatch={updateBracketMatch} 
+           darkMode={darkMode} 
+           winner={winner}
+           thirdPlace={thirdPlace}
+           updateThirdPlace={updateThirdPlaceMatch}
+           onPrint={handlePrintView}
+           onSimulate={handleSimulateKnockout}
+           onClear={handleClearKnockout} 
+           awards={awards} 
+           setAwards={setAwards}
+        />
+      )}
+
+      {view === 'print' && (
+        <PrintView groups={groups} bracket={bracket} winner={winner} thirdPlace={thirdPlace} userName={userName} awards={awards} onBack={() => setView('knockout')} />
+      )}
+
+      {view === 'stats' && (
+          <StatsView 
+            stats={stats} 
+            groups={groups} 
+            bracket={bracket} 
+            onBack={() => { setView(previousView || 'landing'); setPreviousView(null); }} 
+            darkMode={darkMode} 
+            t={t}
+          />
+      )}
+    </div>
+  );
+}
